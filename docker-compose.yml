@@ -1,0 +1,94 @@
+name: docusift
+
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+services:
+  meilisearch:
+    image: getmeili/meilisearch:v1.12
+    container_name: docusift-meilisearch
+    restart: unless-stopped
+    logging: *default-logging
+    networks:
+      - docusift_net
+    environment:
+      MEILI_ENV: production
+      MEILI_MASTER_KEY: ${MEILI_MASTER_KEY:-docusift-master-key-change-me}
+      MEILI_NO_ANALYTICS: "true"
+      MEILI_LOG_LEVEL: ${MEILI_LOG_LEVEL:-WARN}
+      MEILI_MAX_INDEXING_MEMORY: ${MEILI_MAX_INDEXING_MEMORY:-512Mb}
+      MEILI_MAX_INDEXING_THREADS: ${MEILI_MAX_INDEXING_THREADS:-2}
+    volumes:
+      - meili_data:/meili_data
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:7700/health"]
+      interval: 10s
+      timeout: 3s
+      start_period: 10s
+      retries: 15
+    deploy:
+      resources:
+        limits:
+          cpus: "${MEILI_CPU_LIMIT:-2.0}"
+          memory: ${MEILI_MEM_LIMIT:-1G}
+        reservations:
+          memory: ${MEILI_MEM_RESERVATION:-256M}
+
+  docusift:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: ${DOCUSIFT_IMAGE:-docusift:local}
+    pull_policy: ${DOCUSIFT_PULL_POLICY:-build}
+    container_name: docusift-app
+    restart: unless-stopped
+    init: true
+    logging: *default-logging
+    networks:
+      - docusift_net
+    depends_on:
+      meilisearch:
+        condition: service_healthy
+    ports:
+      - "${DOCUSIFT_BIND_HOST:-0.0.0.0}:${DOCUSIFT_PORT:-8000}:8000"
+    environment:
+      MEILI_URL: http://meilisearch:7700
+      MEILI_MASTER_KEY: ${MEILI_MASTER_KEY:-docusift-master-key-change-me}
+      MEILI_TASK_TIMEOUT_MS: ${MEILI_TASK_TIMEOUT_MS:-180000}
+      OCR_LANGUAGES: ${OCR_LANGUAGES:-deu+eng}
+      OCR_WORKERS: ${OCR_WORKERS:-2}
+      OCR_JOBS_PER_DOC: ${OCR_JOBS_PER_DOC:-2}
+      OCR_MIN_CHARS_PER_PAGE: ${OCR_MIN_CHARS_PER_PAGE:-25}
+      # "consume" moves ingested PDFs out of inbox into storage;
+      # "watch" keeps originals in inbox (deduplicated by SHA-256).
+      INBOX_MODE: ${INBOX_MODE:-consume}
+      INBOX_POLL_INTERVAL_SEC: ${INBOX_POLL_INTERVAL_SEC:-3}
+      INBOX_SETTLE_SEC: ${INBOX_SETTLE_SEC:-1.5}
+    volumes:
+      - ${DOCUSIFT_INBOX_DIR:-./inbox}:/data/inbox
+      - ${DOCUSIFT_STORAGE_DIR:-./storage}:/data/storage
+    tmpfs:
+      - /tmp:size=${OCR_TMPFS_SIZE:-1G},mode=1777
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8000/api/health"]
+      interval: 15s
+      timeout: 5s
+      start_period: 20s
+      retries: 5
+    deploy:
+      resources:
+        limits:
+          cpus: "${DOCUSIFT_CPU_LIMIT:-4.0}"
+          memory: ${DOCUSIFT_MEM_LIMIT:-2G}
+        reservations:
+          memory: ${DOCUSIFT_MEM_RESERVATION:-512M}
+
+networks:
+  docusift_net:
+    driver: bridge
+
+volumes:
+  meili_data:
